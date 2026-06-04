@@ -1,0 +1,281 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─── AUTH ──────────────────────────────────────────────────────────────────
+
+model User {
+  id            String   @id @default(cuid())
+  berkeleyEmail String   @unique @map("berkeley_email")
+  sid           String   @map("sid")
+  firstName     String   @map("first_name")
+  lastName      String   @map("last_name")
+  displayName   String   @map("display_name")
+  passwordHash  String   @map("password_hash")
+  accountType   String   @default("enrolled_student") @map("account_type")
+  staffTitle    String?  @map("staff_title")
+  chipBalance   Int      @default(10000) @map("chip_balance")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  refillCount            Int            @default(0) @map("refill_count")
+
+  refreshTokens             RefreshToken[]
+  rosterEntry               RosterEntry?   @relation("ClaimedByUser")
+  attendanceIntervals       AttendanceInterval[]
+  weeklyProgress            WeeklyStudentProgress[]
+  adminOverridesReceived    AdminOverride[] @relation("OverriddenStudent")
+  adminOverridesGiven       AdminOverride[] @relation("OverridingStaff")
+  handPlayers               HandPlayer[]
+  tableSeats                TableSeat[]
+  chipRequestsMade          ChipRequest[]  @relation("ChipRequestUser")
+  chipRequestsApproved      ChipRequest[]  @relation("ChipRequestApprover")
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  tokenHash String   @unique @map("token_hash")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
+
+// ─── ROSTER ────────────────────────────────────────────────────────────────
+
+model RosterEntry {
+  id               String    @id @default(cuid())
+  berkeleyEmail    String    @unique @map("berkeley_email")
+  sid              String    @map("sid")
+  firstName        String    @map("first_name")
+  lastName         String    @map("last_name")
+  section          String?
+  enrollmentStatus String    @default("enrolled") @map("enrollment_status")
+  claimedUserId    String?   @unique @map("claimed_user_id")
+  claimedAt        DateTime? @map("claimed_at")
+  uploadedAt       DateTime  @default(now()) @map("uploaded_at")
+
+  claimedUser User? @relation("ClaimedByUser", fields: [claimedUserId], references: [id])
+
+  @@map("roster_entries")
+}
+
+model AccountClaim {
+  id                   String   @id @default(cuid())
+  emailUsed            String   @map("email_used")
+  sidUsed              String   @map("sid_used")
+  matchedRosterEntryId String?  @map("matched_roster_entry_id")
+  status               String
+  attemptedAt          DateTime @default(now()) @map("attempted_at")
+
+  @@map("account_claims")
+}
+
+// ─── SESSIONS ──────────────────────────────────────────────────────────────
+
+model PlayingSession {
+  id               String   @id @default(cuid())
+  label            String
+  date             DateTime
+  windowStart      DateTime @map("window_start")
+  windowEnd        DateTime @map("window_end")
+  weekNumber       Int      @map("week_number")
+  status           String   @default("scheduled")
+  createdByStaffId String   @map("created_by_staff_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  tables              Table[]
+  attendanceIntervals AttendanceInterval[]
+
+  @@map("playing_sessions")
+}
+
+// ─── WEEKLY REQUIREMENTS ───────────────────────────────────────────────────
+
+model WeeklyRequirement {
+  id              String  @id @default(cuid())
+  weekNumber      Int     @unique @map("week_number")
+  requiredMinutes Int     @default(120) @map("required_minutes")
+  isRequired      Boolean @default(true) @map("is_required")
+  notes           String?
+
+  weeklyProgress WeeklyStudentProgress[]
+
+  @@map("weekly_requirements")
+}
+
+// ─── TABLES ────────────────────────────────────────────────────────────────
+
+model Table {
+  id         String    @id @default(cuid())
+  sessionId  String    @map("session_id")
+  label      String
+  maxSeats   Int       @default(6) @map("max_seats")
+  smallBlind Int       @default(1) @map("small_blind")
+  bigBlind   Int       @default(2) @map("big_blind")
+  buyinChips Int       @default(200) @map("buyin_chips")
+  status     String    @default("waiting")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  closedAt   DateTime? @map("closed_at")
+
+  session             PlayingSession       @relation(fields: [sessionId], references: [id])
+  hands               Hand[]
+  attendanceIntervals AttendanceInterval[]
+  tableSeats          TableSeat[]
+
+  @@map("tables")
+}
+
+// Persisted snapshot of who is seated and with what stack.
+// Written on sit-down; updated after every completed hand; deleted on stand-up or table close.
+// Used to return chips on server restart / hard crash so chips are never permanently lost.
+model TableSeat {
+  id        String   @id @default(cuid())
+  tableId   String   @map("table_id")
+  userId    String   @map("user_id")
+  stack     Int
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  table Table @relation(fields: [tableId], references: [id])
+  user  User  @relation(fields: [userId], references: [id])
+
+  @@unique([tableId, userId])
+  @@map("table_seats")
+}
+
+// ─── HANDS ─────────────────────────────────────────────────────────────────
+
+model Hand {
+  id          String    @id @default(cuid())
+  tableId     String    @map("table_id")
+  handNumber  Int       @map("hand_number")
+  weekNumber  Int       @map("week_number")
+  board       String    // JSON array stored as string
+  potTotal    Int       @default(0) @map("pot_total")
+  startedAt   DateTime  @map("started_at")
+  endedAt     DateTime? @map("ended_at")
+  rngSeedHash String    @map("rng_seed_hash")
+
+  table   Table        @relation(fields: [tableId], references: [id])
+  players HandPlayer[]
+  actions HandAction[]
+
+  @@unique([tableId, handNumber])
+  @@map("hands")
+}
+
+model HandPlayer {
+  id            String  @id @default(cuid())
+  handId        String  @map("hand_id")
+  userId        String  @map("user_id")
+  position      String
+  holeCards     String  @map("hole_cards") // JSON array stored as string
+  startingStack Int     @map("starting_stack")
+  endingStack   Int     @default(0) @map("ending_stack")
+  amountWon     Int     @default(0) @map("amount_won")
+  showedCards   Boolean @default(false) @map("showed_cards")
+  finalHandStr  String? @map("final_hand_strength")
+  result        String  @default("folded")
+
+  hand Hand @relation(fields: [handId], references: [id])
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([handId, userId])
+  @@map("hand_players")
+}
+
+model HandAction {
+  id         String   @id @default(cuid())
+  handId     String   @map("hand_id")
+  userId     String   @map("user_id")
+  street     String
+  actionType String   @map("action_type")
+  amount     Int      @default(0)
+  potBefore  Int      @map("pot_before")
+  potAfter   Int      @map("pot_after")
+  position   String
+  timestamp  DateTime @default(now())
+
+  hand Hand @relation(fields: [handId], references: [id])
+
+  @@map("hand_actions")
+}
+
+// ─── ATTENDANCE ────────────────────────────────────────────────────────────
+
+model AttendanceInterval {
+  id              String    @id @default(cuid())
+  userId          String    @map("user_id")
+  sessionId       String    @map("session_id")
+  tableId         String    @map("table_id")
+  seatedAt        DateTime  @map("seated_at")
+  leftAt          DateTime? @map("left_at")
+  eligibleMinutes Int       @default(0) @map("eligible_minutes")
+  status          String    @default("active")
+
+  user    User           @relation(fields: [userId], references: [id])
+  session PlayingSession @relation(fields: [sessionId], references: [id])
+  table   Table          @relation(fields: [tableId], references: [id])
+
+  @@map("attendance_intervals")
+}
+
+model WeeklyStudentProgress {
+  id                 String   @id @default(cuid())
+  userId             String   @map("user_id")
+  weekNumber         Int      @map("week_number")
+  requirementId      String   @map("requirement_id")
+  eligibleMinutes    Int      @default(0) @map("eligible_minutes")
+  handsPlayed        Int      @default(0) @map("hands_played")
+  status             String   @default("incomplete")
+  manuallyOverridden Boolean  @default(false) @map("manually_overridden")
+  overrideReason     String?  @map("override_reason")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  user        User              @relation(fields: [userId], references: [id])
+  requirement WeeklyRequirement @relation(fields: [requirementId], references: [id])
+
+  @@unique([userId, weekNumber])
+  @@map("weekly_student_progress")
+}
+
+// ─── CHIP REQUESTS ─────────────────────────────────────────────────────────
+
+model ChipRequest {
+  id         String    @id @default(cuid())
+  userId     String    @map("user_id")
+  status     String    @default("pending") // "pending" | "approved"
+  createdAt  DateTime  @default(now()) @map("created_at")
+  approvedAt DateTime? @map("approved_at")
+  approvedBy String?   @map("approved_by")
+
+  user     User  @relation("ChipRequestUser", fields: [userId], references: [id])
+  approver User? @relation("ChipRequestApprover", fields: [approvedBy], references: [id])
+
+  @@map("chip_requests")
+}
+
+model AdminOverride {
+  id           String   @id @default(cuid())
+  userId       String   @map("user_id")
+  staffUserId  String   @map("staff_user_id")
+  overrideType String   @map("override_type")
+  oldValue     String   @map("old_value")
+  newValue     String   @map("new_value")
+  reason       String
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user      User @relation("OverriddenStudent", fields: [userId], references: [id])
+  staffUser User @relation("OverridingStaff", fields: [staffUserId], references: [id])
+
+  @@map("admin_overrides")
+}
